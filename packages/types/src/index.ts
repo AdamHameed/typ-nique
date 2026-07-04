@@ -357,6 +357,12 @@ export interface MultiplayerRoomSnapshotEventPayload {
   sessionState?: GameSessionState | null;
 }
 
+export interface MultiplayerRoomReconnectSnapshot {
+  reason: string;
+  room: MultiplayerRoomState;
+  sessionState: GameSessionState | null;
+}
+
 export interface MultiplayerRoomStandingsEventPayload {
   reason: string;
   standings: MultiplayerStandingEntry[];

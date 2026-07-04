@@ -23,7 +23,7 @@ export async function authRoutes(app: FastifyInstance) {
 
   app.post("/api/v1/auth/register", async (request, reply) => {
     const body = authRegisterSchema.parse(request.body);
-    if (!allowAuthRequest(request.ip, reply, body.username)) {
+    if (!(await allowAuthRequest(request.ip, reply, body.username))) {
       logSecurityEvent("auth-rate-limit-exceeded", {
         action: "register",
         requestId: request.id,
@@ -66,7 +66,7 @@ export async function authRoutes(app: FastifyInstance) {
 
   app.post("/api/v1/auth/login", async (request, reply) => {
     const body = authLoginSchema.parse(request.body);
-    if (!allowAuthRequest(request.ip, reply, body.identifier)) {
+    if (!(await allowAuthRequest(request.ip, reply, body.identifier))) {
       logSecurityEvent("auth-rate-limit-exceeded", {
         action: "login",
         requestId: request.id,
@@ -131,8 +131,8 @@ export async function authRoutes(app: FastifyInstance) {
   });
 }
 
-function allowAuthRequest(ip: string, reply: FastifyReply, principal?: string) {
-  const limiter = checkRateLimit(
+async function allowAuthRequest(ip: string, reply: FastifyReply, principal?: string) {
+  const limiter = await checkRateLimit(
     buildRateLimitKey("auth", principal?.trim().toLowerCase() ?? null, ip),
     env.AUTH_RATE_LIMIT_MAX,
     env.AUTH_RATE_LIMIT_WINDOW_MS

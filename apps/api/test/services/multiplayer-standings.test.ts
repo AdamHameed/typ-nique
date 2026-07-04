@@ -27,8 +27,15 @@ function buildPlayer(overrides: Partial<MultiplayerPlayerView> & Pick<Multiplaye
 }
 
 describe("multiplayer standings", () => {
-  it("prefers solved rounds, then score, then earlier completion time", () => {
+  it("prefers score, then solved rounds, then earlier completion time", () => {
     const standings = buildStandingsEntries([
+      buildPlayer({
+        playerId: "top-score",
+        displayName: "Top",
+        completedRounds: 2,
+        solvedCount: 2,
+        score: 999
+      }),
       buildPlayer({
         playerId: "late-finisher",
         displayName: "Late",
@@ -40,8 +47,8 @@ describe("multiplayer standings", () => {
       buildPlayer({
         playerId: "high-score",
         displayName: "Score",
-        completedRounds: 4,
-        solvedCount: 4,
+        completedRounds: 3,
+        solvedCount: 3,
         score: 430
       }),
       buildPlayer({
@@ -57,17 +64,18 @@ describe("multiplayer standings", () => {
         displayName: "Rounds",
         completedRounds: 3,
         solvedCount: 3,
-        score: 999
+        score: 410
       })
     ]);
 
     expect(standings.map((entry) => entry.playerId)).toEqual([
+      "top-score",
       "high-score",
       "early-finisher",
       "late-finisher",
       "fewer-rounds"
     ]);
-    expect(standings.map((entry) => entry.rank)).toEqual([1, 2, 3, 4]);
+    expect(standings.map((entry) => entry.rank)).toEqual([1, 2, 3, 4, 5]);
   });
 
   it("keeps finalized placements ahead of live standings metrics", () => {
@@ -165,7 +173,49 @@ describe("multiplayer standings", () => {
     ]);
   });
 
-  it("does not treat skipped rounds as solved in live standings", () => {
+  it("awards the better placement to the player with more points even if they solved fewer rounds", () => {
+    const standings = buildStandingsEntries([
+      buildPlayer({
+        playerId: "steady-solver",
+        displayName: "Steady",
+        solvedCount: 4,
+        completedRounds: 4,
+        score: 380
+      }),
+      buildPlayer({
+        playerId: "big-score",
+        displayName: "Big Score",
+        solvedCount: 3,
+        completedRounds: 3,
+        score: 420
+      })
+    ]);
+
+    const placements = assignFinalPlaces([
+      buildPlayer({
+        playerId: "steady-solver",
+        displayName: "Steady",
+        solvedCount: 4,
+        completedRounds: 4,
+        score: 380
+      }),
+      buildPlayer({
+        playerId: "big-score",
+        displayName: "Big Score",
+        solvedCount: 3,
+        completedRounds: 3,
+        score: 420
+      })
+    ]);
+
+    expect(standings.map((entry) => entry.playerId)).toEqual(["big-score", "steady-solver"]);
+    expect(placements).toEqual([
+      { playerId: "big-score", finalPlace: 1 },
+      { playerId: "steady-solver", finalPlace: 2 }
+    ]);
+  });
+
+  it("uses solved rounds as a tiebreaker when scores match", () => {
     const standings = buildStandingsEntries([
       buildPlayer({
         playerId: "skip-heavy",
@@ -179,7 +229,7 @@ describe("multiplayer standings", () => {
         displayName: "Steady",
         completedRounds: 2,
         solvedCount: 2,
-        score: 180
+        score: 200
       })
     ]);
 

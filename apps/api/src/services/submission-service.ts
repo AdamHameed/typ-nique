@@ -21,6 +21,7 @@ import { buildDuplicateSubmissionOutcome as buildDuplicateSubmissionOutcomeFromR
 
 const RENDER_WAIT_TIMEOUT_MS = 4500;
 const RENDER_WAIT_INTERVAL_MS = 150;
+const RENDER_WAIT_MAX_INTERVAL_MS = 800;
 const DUPLICATE_SUBMISSION_WINDOW_MS = 10_000;
 const SUSPICIOUS_FAST_SOLVE_MS = 750;
 const MULTIPLAYER_SUBMISSION_RATE_LIMIT_WINDOW_MS = 30_000;
@@ -63,7 +64,7 @@ export async function submitAttempt(input: {
 
   if (round.gameSession.matchId) {
     await assertMultiplayerSubmissionAccess(round.gameSession.matchId, round.gameSessionId, input.actor);
-    enforceMultiplayerSubmissionRateLimit(round.gameSession.matchId, input.actor);
+    await enforceMultiplayerSubmissionRateLimit(round.gameSession.matchId, input.actor);
   }
 
   if (round.gameSession.status !== "ACTIVE") {
@@ -528,6 +529,7 @@ async function getSessionStreakBeforeRound(sessionId: string, roundPosition: num
 
 async function waitForRenderVerdict(submissionId: string) {
   const startedAt = Date.now();
+  let waitMs = RENDER_WAIT_INTERVAL_MS;
 
   while (Date.now() - startedAt < RENDER_WAIT_TIMEOUT_MS) {
     const submission = await prisma.submission.findUnique({
@@ -543,7 +545,9 @@ async function waitForRenderVerdict(submissionId: string) {
       return submission;
     }
 
-    await new Promise((resolve) => setTimeout(resolve, RENDER_WAIT_INTERVAL_MS));
+    const remainingMs = RENDER_WAIT_TIMEOUT_MS - (Date.now() - startedAt);
+    await new Promise((resolve) => setTimeout(resolve, Math.min(waitMs, Math.max(0, remainingMs))));
+    waitMs = Math.min(waitMs * 2, RENDER_WAIT_MAX_INTERVAL_MS);
   }
 
   return null;
@@ -575,14 +579,14 @@ async function assertMultiplayerSubmissionAccess(
   }
 }
 
-function enforceMultiplayerSubmissionRateLimit(
+async function enforceMultiplayerSubmissionRateLimit(
   matchId: string,
   actor: {
     userId: string | null;
     playerSessionId: string | null;
   }
 ) {
-  const limiter = checkRateLimit(
+  const limiter = await checkRateLimit(
     buildRateLimitKey(`multiplayer-submission:${matchId}`, actor.userId ?? actor.playerSessionId, "anonymous"),
     Math.min(env.SUBMISSION_RATE_LIMIT_MAX, MULTIPLAYER_SUBMISSION_RATE_LIMIT_MAX),
     Math.min(env.SUBMISSION_RATE_LIMIT_WINDOW_MS, MULTIPLAYER_SUBMISSION_RATE_LIMIT_WINDOW_MS)

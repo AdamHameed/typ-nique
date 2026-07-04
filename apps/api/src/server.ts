@@ -3,7 +3,9 @@ import { registerMultiplayerGateway } from "./gateways/multiplayer-gateway.js";
 import { env } from "./lib/env.js";
 import { prisma } from "./lib/prisma.js";
 import { redisConnection } from "./lib/queue.js";
+import { configureRateLimitStore } from "./lib/rate-limit.js";
 import { awaitApiStartupDependencies, createApiRuntimeState, refreshApiDependencyState } from "./lib/startup.js";
+import { warmDailyChallengeCache } from "./services/challenge-service.js";
 
 const runtimeState = createApiRuntimeState();
 const app = buildApp({
@@ -11,6 +13,10 @@ const app = buildApp({
   refreshReadiness: () => refreshApiDependencyState(runtimeState)
 });
 registerMultiplayerGateway(app);
+configureRateLimitStore({
+  redis: redisConnection,
+  logger: app.log
+});
 
 redisConnection.on("ready", () => {
   runtimeState.checks.redis = "up";
@@ -99,6 +105,14 @@ async function start() {
       },
       "api-started"
     );
+
+    void warmDailyChallengeCache()
+      .then(() => {
+        app.log.info({ category: "startup" }, "api-daily-challenge-warmed");
+      })
+      .catch((error) => {
+        app.log.warn({ err: error, category: "startup" }, "api-daily-challenge-warmup-failed");
+      });
   } catch (error) {
     runtimeState.ready = false;
     app.log.error({ err: error, port: env.API_PORT }, "api-startup-failed");

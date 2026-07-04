@@ -22,13 +22,13 @@ export async function runTypstCompile(params: {
 
   return new Promise((resolve, reject) => {
     const command = [
-      `ulimit -v ${params.maxMemoryKb} >/dev/null 2>&1 || true`,
-      `exec "${params.typstBin}" compile "${params.workspace.inputPath}" "${params.workspace.outputPath}" --format svg`
+      `ulimit -v ${Math.max(0, Math.floor(params.maxMemoryKb))} >/dev/null 2>&1 || true`,
+      `exec "$0" compile --root "$1" --format svg "$2" "$3"`
     ].join("; ");
 
     const child = spawn(
       "bash",
-      ["-lc", command],
+      ["-c", command, params.typstBin, params.workspace.rootDir, params.workspace.inputPath, params.workspace.outputPath],
       {
         cwd: params.workspace.rootDir,
         stdio: ["ignore", "pipe", "pipe"],

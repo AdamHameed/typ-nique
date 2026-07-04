@@ -26,7 +26,7 @@ export async function leaderboardRoutes(app: FastifyInstance) {
       return;
     }
 
-    const limiter = checkRateLimit(
+    const limiter = await checkRateLimit(
       buildRateLimitKey("leaderboard", null, request.ip),
       env.LEADERBOARD_RATE_LIMIT_MAX,
       env.LEADERBOARD_RATE_LIMIT_WINDOW_MS

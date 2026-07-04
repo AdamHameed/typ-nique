@@ -12,7 +12,7 @@ export async function renderRoutes(app: FastifyInstance) {
   app.post("/api/v1/render/preview", async (request, reply) => {
     const body = previewRenderSchema.parse(request.body);
     const auth = await resolveAuthContext(request);
-    const limiter = checkRateLimit(
+    const limiter = await checkRateLimit(
       buildRateLimitKey("preview", auth.userId ?? auth.playerSessionId, request.ip),
       env.PREVIEW_RATE_LIMIT_MAX,
       env.PREVIEW_RATE_LIMIT_WINDOW_MS

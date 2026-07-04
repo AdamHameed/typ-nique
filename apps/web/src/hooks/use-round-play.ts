@@ -66,6 +66,7 @@ export function useRoundPlay({
     }
 
     const savedDraft = window.localStorage.getItem(getDraftStorageKey(session.id, session.currentRound.roundId));
+    pruneStaleDrafts(session.id);
     setSource(savedDraft ?? "");
     setLatestPreview(null);
     autoSubmitKeyRef.current = null;
@@ -221,4 +222,33 @@ export function getDraftStorageKey(sessionId: string, roundId: string) {
 
 export function clearDraft(sessionId: string, roundId: string) {
   window.localStorage.removeItem(getDraftStorageKey(sessionId, roundId));
+}
+
+const DRAFT_KEY_PREFIX = "typ-nique:draft:";
+const MAX_RETAINED_DRAFT_KEYS = 40;
+
+// Drafts from abandoned sessions are never cleared by solve/skip, so trim
+// other sessions' drafts once the total grows past the retention cap.
+function pruneStaleDrafts(currentSessionId: string) {
+  const draftKeys: string[] = [];
+
+  for (let index = 0; index < window.localStorage.length; index += 1) {
+    const key = window.localStorage.key(index);
+
+    if (key?.startsWith(DRAFT_KEY_PREFIX)) {
+      draftKeys.push(key);
+    }
+  }
+
+  if (draftKeys.length <= MAX_RETAINED_DRAFT_KEYS) {
+    return;
+  }
+
+  const currentSessionPrefix = `${DRAFT_KEY_PREFIX}${currentSessionId}:`;
+
+  for (const key of draftKeys) {
+    if (!key.startsWith(currentSessionPrefix)) {
+      window.localStorage.removeItem(key);
+    }
+  }
 }

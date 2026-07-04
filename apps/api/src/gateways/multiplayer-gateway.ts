@@ -1,6 +1,5 @@
 import type { FastifyInstance } from "fastify";
 import type { IncomingMessage } from "node:http";
-import type { MultiplayerRoomSnapshotEventPayload } from "@typ-nique/types";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { WebSocketServer } from "ws";
@@ -8,14 +7,13 @@ import type WebSocket from "ws";
 import { buildRateLimitKey, checkRateLimit } from "../lib/rate-limit.js";
 import { isAllowedWebSocketOrigin } from "../lib/browser-origin.js";
 import { env } from "../lib/env.js";
+import { apiLogger } from "../lib/logger.js";
 import { logSecurityEvent, sanitizeMultiplayerClientError } from "../lib/security-observability.js";
 import { prisma } from "../lib/prisma.js";
 import { attachConnectionToRoom, detachConnectionFromRoom, registerLiveConnection, sendDirectEvent, unregisterLiveConnection } from "../lib/multiplayer-live-hub.js";
 import { resolveAuthContextFromHeaders } from "../lib/auth.js";
 import {
   assertMultiplayerRoomMembership,
-  getMultiplayerRoom,
-  getMultiplayerRoomByCode,
   leaveMultiplayerRoom,
   setMultiplayerConnectionStatus,
   setMultiplayerReadiness,
@@ -23,13 +21,16 @@ import {
   touchMultiplayerHeartbeat,
   type MultiplayerActor
 } from "../services/multiplayer-service.js";
-import { getGameSessionState } from "../services/game-service.js";
+import { getMultiplayerReconnectSnapshot, getMultiplayerReconnectSnapshotByCode } from "../services/multiplayer-reconnect-service.js";
 
 const GATEWAY_PATH = "/api/v1/multiplayer/ws";
 const HEARTBEAT_TIMEOUT_MS = 45_000;
 const HEARTBEAT_SCAN_INTERVAL_MS = 10_000;
+const TRANSPORT_PING_INTERVAL_MS = 15_000;
 const RECONNECT_AUDIT_WINDOW_MS = 60_000;
 const RECONNECT_AUDIT_THRESHOLD = 6;
+const DISCONNECT_AUDIT_WINDOW_MS = 60_000;
+const DISCONNECT_AUDIT_THRESHOLD = 6;
 
 const subscribeSchema = z.object({
   type: z.literal("room.subscribe"),
@@ -80,6 +81,9 @@ interface GatewayConnectionContext {
   actor: MultiplayerActor;
   roomId: string | null;
   lastHeartbeatAt: number;
+  lastTransportActivityAt: number;
+  lastTransportPingAt: number;
+  closed: boolean;
 }
 
 const gatewayConnections = new Map<string, GatewayConnectionContext>();
@@ -108,7 +112,7 @@ export function registerMultiplayerGateway(app: FastifyInstance) {
       return;
     }
 
-    const connectionLimiter = checkRateLimit(
+    const connectionLimiter = await checkRateLimit(
       buildRateLimitKey("multiplayer-ws-connect", null, ip),
       env.MULTIPLAYER_WS_CONNECTION_RATE_LIMIT_MAX,
       env.MULTIPLAYER_WS_CONNECTION_RATE_LIMIT_WINDOW_MS
@@ -176,26 +180,46 @@ function createGatewayConnection(socket: WebSocket, actor: MultiplayerActor): Ga
     socket,
     actor,
     roomId: null,
-    lastHeartbeatAt: Date.now()
+    lastHeartbeatAt: Date.now(),
+    lastTransportActivityAt: Date.now(),
+    lastTransportPingAt: 0,
+    closed: false
   };
 }
 
 function wireGatewayConnection(connection: GatewayConnectionContext) {
   connection.socket.on("message", (raw) => {
+    connection.lastTransportActivityAt = Date.now();
     void handleClientMessage(connection, raw.toString());
   });
 
-  connection.socket.on("close", () => {
-    void handleConnectionClosed(connection);
+  connection.socket.on("pong", () => {
+    connection.lastTransportActivityAt = Date.now();
   });
 
-  connection.socket.on("error", () => {
-    void handleConnectionClosed(connection);
+  connection.socket.on("close", (code, reason) => {
+    void handleConnectionClosed(connection, code, reason.toString());
+  });
+
+  connection.socket.on("error", (error) => {
+    apiLogger.warn(
+      {
+        category: "multiplayer",
+        event: "multiplayer-ws-socket-error",
+        roomId: connection.roomId,
+        actor: {
+          userId: connection.actor.userId,
+          playerSessionId: connection.actor.playerSessionId
+        },
+        error: error instanceof Error ? error.message : String(error)
+      },
+      "multiplayer-ws-socket-error"
+    );
   });
 }
 
 async function handleClientMessage(connection: GatewayConnectionContext, raw: string) {
-  const limiter = checkRateLimit(
+  const limiter = await checkRateLimit(
     buildRateLimitKey("multiplayer-ws-message", connection.actor.userId ?? connection.actor.playerSessionId, connection.id),
     env.MULTIPLAYER_WS_MESSAGE_RATE_LIMIT_MAX,
     env.MULTIPLAYER_WS_MESSAGE_RATE_LIMIT_WINDOW_MS
@@ -224,39 +248,56 @@ async function handleClientMessage(connection: GatewayConnectionContext, raw: st
   try {
     message = clientEventSchema.parse(JSON.parse(raw));
   } catch {
-    sendGatewayError(connection.socket, connection.roomId, "Invalid WebSocket payload.");
+    await sendGatewayError(connection.socket, connection.roomId, "Invalid WebSocket payload.");
     return;
   }
 
   try {
     switch (message.type) {
       case "room.subscribe": {
-        const snapshot = message.payload.matchId
-          ? await getMultiplayerRoom(message.payload.matchId, connection.actor)
-          : await getMultiplayerRoomByCode(message.payload.roomCode!, connection.actor);
-        const reconnectPayload = await buildReconnectSnapshotPayload(snapshot, connection.actor);
+        const reconnectPayload = message.payload.matchId
+          ? await getMultiplayerReconnectSnapshot(message.payload.matchId, connection.actor)
+          : await getMultiplayerReconnectSnapshotByCode(message.payload.roomCode!, connection.actor);
 
-        auditReconnectBehavior(connection, snapshot.id);
-        auditSharedSessionToken(connection, snapshot.id);
-        connection.roomId = snapshot.id;
+        await auditReconnectBehavior(connection, reconnectPayload.room.id);
+        auditSharedSessionToken(connection, reconnectPayload.room.id);
+        connection.roomId = reconnectPayload.room.id;
         connection.lastHeartbeatAt = Date.now();
-        attachConnectionToRoom(connection.id, snapshot.id);
-        await setMultiplayerConnectionStatus(snapshot.id, connection.actor, "CONNECTED");
+        connection.lastTransportActivityAt = Date.now();
+        attachConnectionToRoom(connection.id, reconnectPayload.room.id);
+        await setMultiplayerConnectionStatus(reconnectPayload.room.id, connection.actor, "CONNECTED");
         sendDirectEvent(connection.socket, "room.snapshot", reconnectPayload, {
-          roomId: snapshot.id,
+          roomId: reconnectPayload.room.id,
           roomVersion: reconnectPayload.room.roomVersion
         });
+
+        if ((message.roomVersion ?? 0) > 0) {
+          apiLogger.info(
+            {
+              category: "multiplayer",
+              event: "multiplayer-reconnect-succeeded",
+              roomId: reconnectPayload.room.id,
+              clientRoomVersion: message.roomVersion,
+              serverRoomVersion: reconnectPayload.room.roomVersion,
+              actor: {
+                userId: connection.actor.userId,
+                playerSessionId: connection.actor.playerSessionId
+              }
+            },
+            "multiplayer-reconnect-succeeded"
+          );
+        }
         break;
       }
 
       case "room.leave": {
         const roomId = await requireSubscribedRoom(connection);
-        await leaveMultiplayerRoom(roomId, connection.actor, {
+        const room = await leaveMultiplayerRoom(roomId, connection.actor, {
           expectedRoomVersion: message.roomVersion
         });
         detachConnectionFromRoom(connection.id);
         connection.roomId = null;
-        sendDirectEvent(connection.socket, "room.left", { reason: "player-left" }, { roomId: null, roomVersion: 0 });
+        sendDirectEvent(connection.socket, "room.left", { reason: "player-left" }, { roomId: null, roomVersion: room.roomVersion });
         break;
       }
 
@@ -296,25 +337,63 @@ async function handleClientMessage(connection: GatewayConnectionContext, raw: st
       }
     }
   } catch (error) {
+    const sanitizedError = error instanceof Error ? error.message : "Gateway event failed.";
+
+    if (sanitizedError === "Room version conflict.") {
+      const currentRoomVersion = connection.roomId ? await getRoomVersion(connection.roomId) : 0;
+      apiLogger.info(
+        {
+          category: "multiplayer",
+          event: "multiplayer-stale-room-version",
+          roomId: connection.roomId,
+          currentRoomVersion,
+          clientRoomVersion: message.roomVersion ?? null,
+          actor: {
+            userId: connection.actor.userId,
+            playerSessionId: connection.actor.playerSessionId
+          }
+        },
+        "multiplayer-stale-room-version"
+      );
+    }
+
     logSecurityEvent("multiplayer-gateway-error", {
       roomId: connection.roomId,
       actor: {
         userId: connection.actor.userId,
         playerSessionId: connection.actor.playerSessionId
       },
-      error: error instanceof Error ? error.message : "Gateway event failed."
+      error: sanitizedError
     });
-    sendGatewayError(connection.socket, connection.roomId, error instanceof Error ? error.message : "Gateway event failed.");
+    await sendGatewayError(connection.socket, connection.roomId, sanitizedError);
   }
 }
 
-async function handleConnectionClosed(connection: GatewayConnectionContext) {
-  if (!gatewayConnections.has(connection.id)) {
+async function handleConnectionClosed(connection: GatewayConnectionContext, code: number, reason: string) {
+  if (connection.closed || !gatewayConnections.has(connection.id)) {
     return;
   }
 
+  connection.closed = true;
   gatewayConnections.delete(connection.id);
   unregisterLiveConnection(connection.id);
+
+  apiLogger.info(
+    {
+      category: "multiplayer",
+      event: "multiplayer-ws-disconnected",
+      roomId: connection.roomId,
+      code,
+      reason: reason || null,
+      actor: {
+        userId: connection.actor.userId,
+        playerSessionId: connection.actor.playerSessionId
+      }
+    },
+    "multiplayer-ws-disconnected"
+  );
+
+  await auditDisconnectFrequency(connection, code, reason);
 
   if (connection.roomId) {
     await setMultiplayerConnectionStatus(connection.roomId, connection.actor, "DISCONNECTED").catch(() => undefined);
@@ -329,7 +408,17 @@ async function scanForHeartbeatTimeouts() {
       continue;
     }
 
-    if (now - connection.lastHeartbeatAt <= HEARTBEAT_TIMEOUT_MS) {
+    if (now - connection.lastTransportPingAt >= TRANSPORT_PING_INTERVAL_MS && connection.socket.readyState === connection.socket.OPEN) {
+      connection.lastTransportPingAt = now;
+
+      try {
+        connection.socket.ping();
+      } catch {
+        // The close path will handle cleanup if the socket is already unhealthy.
+      }
+    }
+
+    if (now - Math.max(connection.lastHeartbeatAt, connection.lastTransportActivityAt) <= HEARTBEAT_TIMEOUT_MS) {
       continue;
     }
 
@@ -360,10 +449,11 @@ async function requireSubscribedRoom(connection: GatewayConnectionContext) {
   return connection.roomId;
 }
 
-function sendGatewayError(socket: WebSocket, roomId: string | null, message: string) {
+async function sendGatewayError(socket: WebSocket, roomId: string | null, message: string) {
+  const roomVersion = roomId ? await getRoomVersion(roomId) : 0;
   sendDirectEvent(socket, "room.error", { message: sanitizeMultiplayerClientError(message) }, {
     roomId,
-    roomVersion: 0
+    roomVersion
   });
 }
 
@@ -391,23 +481,8 @@ function extractClientIp(request: IncomingMessage) {
   return request.socket.remoteAddress ?? "unknown";
 }
 
-async function buildReconnectSnapshotPayload(
-  room: Awaited<ReturnType<typeof getMultiplayerRoom>>,
-  actor: MultiplayerActor
-): Promise<MultiplayerRoomSnapshotEventPayload> {
-  const sessionState = room.localSessionId
-    ? await getGameSessionState(room.localSessionId, actor).catch(() => null)
-    : null;
-
-  return {
-    reason: "reconnect-sync",
-    room,
-    sessionState
-  };
-}
-
-function auditReconnectBehavior(connection: GatewayConnectionContext, roomId: string) {
-  const limiter = checkRateLimit(
+async function auditReconnectBehavior(connection: GatewayConnectionContext, roomId: string) {
+  const limiter = await checkRateLimit(
     buildRateLimitKey(`multiplayer-reconnect:${roomId}`, connection.actor.userId ?? connection.actor.playerSessionId, connection.id),
     RECONNECT_AUDIT_THRESHOLD,
     RECONNECT_AUDIT_WINDOW_MS
@@ -422,6 +497,28 @@ function auditReconnectBehavior(connection: GatewayConnectionContext, roomId: st
       },
       windowMs: RECONNECT_AUDIT_WINDOW_MS,
       threshold: RECONNECT_AUDIT_THRESHOLD
+    });
+  }
+}
+
+async function auditDisconnectFrequency(connection: GatewayConnectionContext, code: number, reason: string) {
+  const limiter = await checkRateLimit(
+    buildRateLimitKey(`multiplayer-disconnect:${connection.roomId ?? "none"}`, connection.actor.userId ?? connection.actor.playerSessionId, "disconnect"),
+    DISCONNECT_AUDIT_THRESHOLD,
+    DISCONNECT_AUDIT_WINDOW_MS
+  );
+
+  if (!limiter.allowed) {
+    logSecurityEvent("multiplayer-frequent-disconnects", {
+      roomId: connection.roomId,
+      code,
+      reason: reason || null,
+      actor: {
+        userId: connection.actor.userId,
+        playerSessionId: connection.actor.playerSessionId
+      },
+      windowMs: DISCONNECT_AUDIT_WINDOW_MS,
+      threshold: DISCONNECT_AUDIT_THRESHOLD
     });
   }
 }
