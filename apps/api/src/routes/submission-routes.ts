@@ -10,7 +10,7 @@ export async function submissionRoutes(app: FastifyInstance) {
   app.post("/api/v1/submissions", async (request, reply) => {
     const body = submitAttemptSchema.parse(request.body);
     const auth = await resolveAuthContext(request);
-    const limiter = checkRateLimit(
+    const limiter = await checkRateLimit(
       buildRateLimitKey("submission", auth.userId ?? auth.playerSessionId, request.ip),
       env.SUBMISSION_RATE_LIMIT_MAX,
       env.SUBMISSION_RATE_LIMIT_WINDOW_MS

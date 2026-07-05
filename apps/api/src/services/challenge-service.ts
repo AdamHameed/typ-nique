@@ -12,7 +12,36 @@ function resolveInputMode(_categorySlug: string): ChallengePrompt["inputMode"] {
   return "math";
 }
 
+// The daily challenge is fixed for a calendar day; cache the mapped prompt
+// briefly (keyed by day so it rolls over at midnight) instead of re-running
+// the ensure transaction and nested-include query on every panel load.
+const DAILY_CHALLENGE_CACHE_TTL_MS = 30_000;
+let dailyChallengeCache: { dateKey: string; expiresAt: number; prompt: ChallengePrompt | null } | null = null;
+
 export async function getDailyChallenge(): Promise<ChallengePrompt | null> {
+  const dateKey = formatDateKey(startOfLocalDay(new Date()));
+
+  if (dailyChallengeCache && dailyChallengeCache.dateKey === dateKey && Date.now() < dailyChallengeCache.expiresAt) {
+    return dailyChallengeCache.prompt;
+  }
+
+  const prompt = await fetchDailyChallenge();
+  dailyChallengeCache = {
+    dateKey,
+    expiresAt: Date.now() + DAILY_CHALLENGE_CACHE_TTL_MS,
+    prompt
+  };
+
+  return prompt;
+}
+
+// Pre-generates today's daily challenge and primes the cache so the first
+// player of the day doesn't pay the generation transaction.
+export async function warmDailyChallengeCache() {
+  await getDailyChallenge();
+}
+
+async function fetchDailyChallenge(): Promise<ChallengePrompt | null> {
   const dailyChallenge = await ensureDailyChallengeForDate();
 
   const challenge = dailyChallenge?.items[0]?.challenge;
@@ -35,7 +64,44 @@ export async function getDailyChallenge(): Promise<ChallengePrompt | null> {
   };
 }
 
+// Challenge content only changes when packs are re-seeded, so a short TTL
+// memo cache avoids re-running the 4-table join on every submission.
+const CHALLENGE_PROMPT_CACHE_TTL_MS = 5 * 60_000;
+const CHALLENGE_PROMPT_CACHE_MAX_ENTRIES = 500;
+const challengePromptCache = new Map<string, { expiresAt: number; prompt: ChallengePrompt }>();
+
+export function clearChallengePromptCache() {
+  challengePromptCache.clear();
+}
+
 export async function getChallengeById(challengeId: string): Promise<ChallengePrompt | null> {
+  const cached = challengePromptCache.get(challengeId);
+
+  if (cached && Date.now() < cached.expiresAt) {
+    return cached.prompt;
+  }
+
+  const prompt = await fetchChallengePrompt(challengeId);
+
+  if (prompt) {
+    if (challengePromptCache.size >= CHALLENGE_PROMPT_CACHE_MAX_ENTRIES) {
+      const oldestKey = challengePromptCache.keys().next().value;
+
+      if (oldestKey) {
+        challengePromptCache.delete(oldestKey);
+      }
+    }
+
+    challengePromptCache.set(challengeId, {
+      expiresAt: Date.now() + CHALLENGE_PROMPT_CACHE_TTL_MS,
+      prompt
+    });
+  }
+
+  return prompt;
+}
+
+async function fetchChallengePrompt(challengeId: string): Promise<ChallengePrompt | null> {
   const challenge = await prisma.challenge.findUnique({
     where: { id: challengeId },
     include: {

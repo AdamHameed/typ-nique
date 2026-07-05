@@ -38,6 +38,9 @@ const parsedPublicEnv = parseServiceEnv("web-public", publicEnvSchema, process.e
 const isProduction = parsedPublicEnv.NODE_ENV === "production";
 const publicApiUrl = parsedPublicEnv.NEXT_PUBLIC_API_URL ?? (isProduction ? undefined : "http://localhost:4000");
 
+assertPublicBrowserUrl("NEXT_PUBLIC_API_URL", publicApiUrl);
+assertPublicBrowserUrl("NEXT_PUBLIC_MULTIPLAYER_GATEWAY_URL", parsedPublicEnv.NEXT_PUBLIC_MULTIPLAYER_GATEWAY_URL);
+
 export const publicEnv = {
   ...parsedPublicEnv,
   NEXT_PUBLIC_API_URL: publicApiUrl,
@@ -49,6 +52,18 @@ let cachedServerEnv: (typeof publicEnv & { API_INTERNAL_URL: string | undefined 
 
 function normalizeLoopbackUrl(url: string | undefined) {
   return url?.replace("://localhost", "://127.0.0.1");
+}
+
+function assertPublicBrowserUrl(name: string, value: string | undefined) {
+  if (!isProduction || !value) {
+    return;
+  }
+
+  const hostname = new URL(value).hostname.toLowerCase();
+
+  if (hostname === "localhost" || hostname === "127.0.0.1" || hostname.endsWith(".railway.internal")) {
+    throw new Error(`${name} must point to a browser-reachable public origin in production.`);
+  }
 }
 
 export function resolveServerApiOrigin() {

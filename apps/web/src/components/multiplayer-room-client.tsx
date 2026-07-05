@@ -266,11 +266,11 @@ function RoomStatusCard({ title, body }: { title: string; body: string }) {
 }
 
 function labelConnectionState(connectionState: string) {
-  if (connectionState === "live") return "Live Sync";
   if (connectionState === "connecting") return "Connecting";
+  if (connectionState === "connected") return "Connected";
   if (connectionState === "reconnecting") return "Reconnecting";
-  if (connectionState === "offline") return "Offline";
-  return "Idle";
+  if (connectionState === "disconnected") return "Disconnected";
+  return "Connecting";
 }
 
 function formatCountdownMs(value: number) {

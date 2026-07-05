@@ -50,8 +50,8 @@ export function assignFinalPlaces(players: readonly PlacementCandidate[]) {
 export function comparePlayersForStandings(left: MultiplayerPlayerView, right: MultiplayerPlayerView) {
   return (
     compareNullableNumbers(left.finalPlace, right.finalPlace, "asc") ||
-    right.solvedCount - left.solvedCount ||
     right.score - left.score ||
+    right.solvedCount - left.solvedCount ||
     compareNullableTimes(left.finishedAt, right.finishedAt) ||
     left.joinedAt.localeCompare(right.joinedAt) ||
     left.playerId.localeCompare(right.playerId)
@@ -60,8 +60,8 @@ export function comparePlayersForStandings(left: MultiplayerPlayerView, right: M
 
 export function comparePlayersForPlacement(left: PlacementCandidate, right: PlacementCandidate) {
   return (
-    right.solvedCount - left.solvedCount ||
     right.score - left.score ||
+    right.solvedCount - left.solvedCount ||
     compareNullableTimes(left.finishedAt, right.finishedAt) ||
     left.joinedAt.localeCompare(right.joinedAt) ||
     left.playerId.localeCompare(right.playerId)

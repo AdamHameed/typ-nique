@@ -7,6 +7,7 @@ import type {
   LeaderboardResponse,
   LeaderboardEntryView,
   MultiplayerGatewayClientEvent,
+  MultiplayerRoomReconnectSnapshot,
   MultiplayerRoomPreview,
   MultiplayerRoomReplayData,
   MultiplayerRoomState,
@@ -218,6 +219,10 @@ export async function getMultiplayerRoomSnapshot(roomCode: string) {
   return fetchJson<{ data: MultiplayerRoomState }>(`/api/v1/multiplayer/rooms/code/${encodeURIComponent(roomCode)}/snapshot`);
 }
 
+export async function getMultiplayerReconnectSnapshot(roomCode: string) {
+  return fetchJson<{ data: MultiplayerRoomReconnectSnapshot }>(`/api/v1/multiplayer/rooms/code/${encodeURIComponent(roomCode)}/reconnect`);
+}
+
 export async function joinMultiplayerRoom(roomCode: string, roomVersion?: number) {
   return fetchJson<{ data: MultiplayerRoomState }>(`/api/v1/multiplayer/rooms/code/${encodeURIComponent(roomCode)}/join`, {
     method: "POST",
@@ -279,7 +284,7 @@ export function getMultiplayerGatewayUrl() {
   const configuredGatewayBaseUrl = publicEnv.NEXT_PUBLIC_MULTIPLAYER_GATEWAY_URL ?? configuredBaseUrl;
 
   if (configuredGatewayBaseUrl) {
-    return `${configuredGatewayBaseUrl.replace(/^http/, "ws")}/api/v1/multiplayer/ws`;
+    return `${configuredGatewayBaseUrl.replace(/\/$/, "").replace(/^http/, "ws")}/api/v1/multiplayer/ws`;
   }
 
   if (typeof window !== "undefined") {

@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 import type { MultiplayerGatewayServerEvent } from "@typ-nique/types";
-import { commitRoomEvent, createInitialRoomEventCursor, shouldAcceptRoomEvent } from "../../src/lib/multiplayer-room-sync";
+import {
+  commitRoomEvent,
+  createInitialRoomEventCursor,
+  getRoomEventRejectionReason,
+  shouldAcceptRoomEvent
+} from "../../src/lib/multiplayer-room-sync";
 
 function buildEvent(overrides: Partial<MultiplayerGatewayServerEvent<unknown>>): MultiplayerGatewayServerEvent<unknown> {
   return {
@@ -34,6 +39,7 @@ describe("multiplayer room sync cursor", () => {
       eventSequence: 2
     };
 
+    expect(getRoomEventRejectionReason(cursor, buildEvent({ roomVersion: 2, eventSequence: 99 }))).toBe("stale-room-version");
     expect(shouldAcceptRoomEvent(cursor, buildEvent({ roomVersion: 2, eventSequence: 99 }))).toBe(false);
   });
 
@@ -44,6 +50,7 @@ describe("multiplayer room sync cursor", () => {
       eventSequence: 7
     };
 
+    expect(getRoomEventRejectionReason(cursor, buildEvent({ roomVersion: 4, eventSequence: 7 }))).toBe("stale-event-sequence");
     expect(shouldAcceptRoomEvent(cursor, buildEvent({ roomVersion: 4, eventSequence: 7 }))).toBe(false);
     expect(shouldAcceptRoomEvent(cursor, buildEvent({ roomVersion: 4, eventSequence: 6 }))).toBe(false);
     expect(shouldAcceptRoomEvent(cursor, buildEvent({ roomVersion: 4, eventSequence: 8 }))).toBe(true);
@@ -56,6 +63,7 @@ describe("multiplayer room sync cursor", () => {
       eventSequence: 1
     };
 
+    expect(getRoomEventRejectionReason(cursor, buildEvent({ roomId: "room-2", roomVersion: 2, eventSequence: 1 }))).toBe("room-mismatch");
     expect(shouldAcceptRoomEvent(cursor, buildEvent({ roomId: "room-2", roomVersion: 2, eventSequence: 1 }))).toBe(false);
   });
 

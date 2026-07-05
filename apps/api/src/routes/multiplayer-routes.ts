@@ -15,8 +15,8 @@ import {
   createMultiplayerRoom,
   getMultiplayerRoomByCode,
   getMultiplayerRoomPreviewByCode,
-  getMultiplayerRoomReplayData,
   getMultiplayerRoom,
+  getMultiplayerRoomReplayData,
   joinMultiplayerRoom,
   joinMultiplayerRoomByCode,
   leaveMultiplayerRoom,
@@ -24,14 +24,21 @@ import {
   setMultiplayerReadiness,
   startMultiplayerCountdown
 } from "../services/multiplayer-service.js";
+import { getMultiplayerReconnectSnapshotByCode } from "../services/multiplayer-reconnect-service.js";
 
 export async function multiplayerRoutes(app: FastifyInstance) {
   app.addHook("onRequest", async (request, reply) => {
-    if (!request.url.startsWith("/api/v1/multiplayer/") || request.method === "GET") {
+    if (!request.url.startsWith("/api/v1/multiplayer/")) {
       return;
     }
 
-    const limiter = checkRateLimit(
+    setMultiplayerNoStoreHeaders(reply);
+
+    if (request.method === "GET") {
+      return;
+    }
+
+    const limiter = await checkRateLimit(
       buildRateLimitKey("multiplayer", null, request.ip),
       env.MULTIPLAYER_RATE_LIMIT_MAX,
       env.MULTIPLAYER_RATE_LIMIT_WINDOW_MS
@@ -114,6 +121,18 @@ export async function multiplayerRoutes(app: FastifyInstance) {
     try {
       const room = await getMultiplayerRoomByCode(params.roomCode, auth);
       return { data: room };
+    } catch (error) {
+      return mapMultiplayerError(reply, error);
+    }
+  });
+
+  app.get("/api/v1/multiplayer/rooms/code/:roomCode/reconnect", async (request, reply) => {
+    const params = multiplayerRoomCodeParamsSchema.parse(request.params);
+    const auth = await resolveAuthContext(request);
+
+    try {
+      const snapshot = await getMultiplayerReconnectSnapshotByCode(params.roomCode, auth);
+      return { data: snapshot };
     } catch (error) {
       return mapMultiplayerError(reply, error);
     }
@@ -250,6 +269,12 @@ export async function multiplayerRoutes(app: FastifyInstance) {
   });
 }
 
+function setMultiplayerNoStoreHeaders(reply: { header: (name: string, value: string) => unknown }) {
+  reply.header("Cache-Control", "no-store, no-cache, must-revalidate");
+  reply.header("Pragma", "no-cache");
+  reply.header("Expires", "0");
+}
+
 function mapMultiplayerError(reply: { code: (statusCode: number) => { send: (body: unknown) => unknown } }, error: unknown) {
   const message = error instanceof Error ? error.message : "Multiplayer request failed.";
 
@@ -259,6 +284,10 @@ function mapMultiplayerError(reply: { code: (statusCode: number) => { send: (bod
 
   if (message === "Room not accessible.") {
     return reply.code(403).send({ error: message });
+  }
+
+  if (message === "Room version conflict.") {
+    return reply.code(409).send({ error: message });
   }
 
   return reply.code(400).send({ error: message });

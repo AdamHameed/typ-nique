@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
   resolveAuthContext: vi.fn(),
   ensurePlayerSession: vi.fn(),
   createMultiplayerRoom: vi.fn(),
+  getMultiplayerReconnectSnapshotByCode: vi.fn(),
   getMultiplayerRoom: vi.fn(),
   getMultiplayerRoomByCode: vi.fn(),
   getMultiplayerRoomPreviewByCode: vi.fn(),
@@ -40,6 +41,10 @@ vi.mock("../../src/services/multiplayer-service.js", () => ({
   resetMultiplayerRoomToLobby: mocks.resetMultiplayerRoomToLobby,
   setMultiplayerReadiness: mocks.setMultiplayerReadiness,
   startMultiplayerCountdown: mocks.startMultiplayerCountdown
+}));
+
+vi.mock("../../src/services/multiplayer-reconnect-service.js", () => ({
+  getMultiplayerReconnectSnapshotByCode: mocks.getMultiplayerReconnectSnapshotByCode
 }));
 
 import { multiplayerRoutes } from "../../src/routes/multiplayer-routes.js";
@@ -125,6 +130,26 @@ describe("multiplayerRoutes", () => {
 
     expect(response.statusCode).toBe(200);
     expect(mocks.getMultiplayerRoomReplayData).toHaveBeenCalled();
+  });
+
+  it("returns reconnect hydration with no-store headers", async () => {
+    mocks.getMultiplayerReconnectSnapshotByCode.mockResolvedValue({
+      reason: "reconnect-sync",
+      room: createMultiplayerRoomStateFixture(),
+      sessionState: null
+    });
+
+    const response = await app.inject({
+      method: "GET",
+      url: "/api/v1/multiplayer/rooms/code/ABC123/reconnect"
+    });
+
+    expect(response.statusCode).toBe(200);
+    expect(response.headers["cache-control"]).toBe("no-store, no-cache, must-revalidate");
+    expect(mocks.getMultiplayerReconnectSnapshotByCode).toHaveBeenCalledWith(
+      "ABC123",
+      expect.objectContaining({ playerSessionId: "guest-1" })
+    );
   });
 
   it("marks a player ready with room version protection", async () => {

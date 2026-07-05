@@ -1,6 +1,9 @@
 import type { FastifyReply, FastifyRequest } from "fastify";
 import type { IncomingHttpHeaders } from "node:http";
-import { createHash, randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes, scrypt as scryptCallback, timingSafeEqual } from "node:crypto";
+import { promisify } from "node:util";
+
+const scrypt = promisify(scryptCallback) as (password: string, salt: string, keylen: number) => Promise<Buffer>;
 import { prisma } from "./prisma.js";
 import { env } from "./env.js";
 
@@ -22,6 +25,13 @@ export interface RequestAuthContext {
 const AUTH_COOKIE_NAME = env.AUTH_COOKIE_NAME;
 const GUEST_COOKIE_NAME = env.GUEST_COOKIE_NAME;
 const SESSION_TTL_MS = env.AUTH_SESSION_TTL_DAYS * 24 * 60 * 60 * 1000;
+// lastSeenAt is presence metadata, not an audit trail — coalesce the
+// per-request UPDATEs down to at most one write per session per minute.
+const LAST_SEEN_WRITE_INTERVAL_MS = 60_000;
+
+function isLastSeenStale(lastSeenAt: Date | null) {
+  return !lastSeenAt || Date.now() - lastSeenAt.getTime() >= LAST_SEEN_WRITE_INTERVAL_MS;
+}
 
 export async function resolveAuthContext(request: FastifyRequest): Promise<RequestAuthContext> {
   return resolveAuthContextFromHeaders(request.headers);
@@ -44,12 +54,14 @@ export async function resolveAuthContextFromHeaders(headers: IncomingHttpHeaders
     });
 
     if (authSession && authSession.expiresAt.getTime() > Date.now()) {
-      await prisma.authSession.update({
-        where: { id: authSession.id },
-        data: { lastSeenAt: new Date() }
-      });
+      if (isLastSeenStale(authSession.lastSeenAt)) {
+        await prisma.authSession.update({
+          where: { id: authSession.id },
+          data: { lastSeenAt: new Date() }
+        });
+      }
 
-      if (authSession.playerSessionId) {
+      if (authSession.playerSessionId && isLastSeenStale(authSession.playerSession?.lastSeenAt ?? null)) {
         await prisma.playerSession.update({
           where: { id: authSession.playerSessionId },
           data: {
@@ -76,15 +88,18 @@ export async function resolveAuthContextFromHeaders(headers: IncomingHttpHeaders
   if (guestToken) {
     const playerSession = await prisma.playerSession.findFirst({
       where: {
-        guestTokenHash: sha256(guestToken)
+        guestTokenHash: sha256(guestToken),
+        expiresAt: { gt: new Date() }
       }
     });
 
     if (playerSession) {
-      await prisma.playerSession.update({
-        where: { id: playerSession.id },
-        data: { lastSeenAt: new Date() }
-      });
+      if (isLastSeenStale(playerSession.lastSeenAt)) {
+        await prisma.playerSession.update({
+          where: { id: playerSession.id },
+          data: { lastSeenAt: new Date() }
+        });
+      }
 
       return {
         userId: null,
@@ -188,24 +203,25 @@ export async function promoteGuestHistory(playerSessionId: string | null, userId
   });
 }
 
-export function hashPassword(password: string) {
+export async function hashPassword(password: string) {
   const salt = randomBytes(16).toString("hex");
-  const hash = scryptSync(password, salt, 64).toString("hex");
+  const hash = (await scrypt(password, salt, 64)).toString("hex");
   return `scrypt:${salt}:${hash}`;
 }
 
-export function verifyPassword(password: string, passwordHash: string | null) {
-  if (!passwordHash) {
+export async function verifyPassword(password: string, passwordHash: string | null) {
+  // Always derive a key, even for missing/malformed hashes, so login latency
+  // does not reveal whether an account exists.
+  const fallback = "scrypt:00000000000000000000000000000000:";
+  const [algorithm, salt, storedHash] = (passwordHash ?? fallback).split(":");
+  const usable = algorithm === "scrypt" && Boolean(salt) && Boolean(storedHash);
+
+  const computedHash = await scrypt(password, usable ? salt : "00000000000000000000000000000000", 64);
+
+  if (!usable || !passwordHash) {
     return false;
   }
 
-  const [algorithm, salt, storedHash] = passwordHash.split(":");
-
-  if (algorithm !== "scrypt" || !salt || !storedHash) {
-    return false;
-  }
-
-  const computedHash = scryptSync(password, salt, 64);
   const storedBuffer = Buffer.from(storedHash, "hex");
 
   if (computedHash.length !== storedBuffer.length) {

@@ -15,14 +15,25 @@ export async function registerUser(input: {
     throw new Error("Username is already taken.");
   }
 
-  return prisma.user.create({
-    data: {
-      username: input.username,
-      email: null,
-      displayName: input.displayName?.trim() || input.username,
-      passwordHash: hashPassword(input.password)
+  const passwordHash = await hashPassword(input.password);
+
+  try {
+    return await prisma.user.create({
+      data: {
+        username: input.username,
+        email: null,
+        displayName: input.displayName?.trim() || input.username,
+        passwordHash
+      }
+    });
+  } catch (error) {
+    // Unique-constraint race: two concurrent registrations for the same username.
+    if (typeof error === "object" && error !== null && (error as { code?: string }).code === "P2002") {
+      throw new Error("Username is already taken.");
     }
-  });
+
+    throw error;
+  }
 }
 
 export async function authenticateUser(input: { identifier: string; password: string }) {
@@ -33,7 +44,9 @@ export async function authenticateUser(input: { identifier: string; password: st
     }
   });
 
-  if (!user || !verifyPassword(input.password, user.passwordHash)) {
+  const passwordValid = await verifyPassword(input.password, user?.passwordHash ?? null);
+
+  if (!user || !passwordValid) {
     throw new Error("Invalid username or password.");
   }
 

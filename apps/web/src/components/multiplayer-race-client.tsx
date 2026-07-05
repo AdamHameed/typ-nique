@@ -13,7 +13,7 @@ interface MultiplayerRaceClientProps {
   hydratedSessionState: GameSessionState | null;
   onLeave: () => void;
   onBackToLobby: () => void;
-  connectionState: "idle" | "connecting" | "live" | "reconnecting" | "offline";
+  connectionState: "connecting" | "connected" | "reconnecting" | "disconnected";
 }
 
 export function MultiplayerRaceClient({ room, hydratedSessionState, onLeave, onBackToLobby, connectionState }: MultiplayerRaceClientProps) {
@@ -342,9 +342,9 @@ function formatCountdown(countdownEndsAt: string | null) {
 }
 
 function labelConnectionState(connectionState: MultiplayerRaceClientProps["connectionState"]) {
-  if (connectionState === "live") return "Live sync";
+  if (connectionState === "connected") return "Live sync";
   if (connectionState === "reconnecting") return "Reconnecting";
   if (connectionState === "connecting") return "Connecting";
-  if (connectionState === "offline") return "Offline";
-  return "Idle";
+  if (connectionState === "disconnected") return "Disconnected";
+  return "Connecting";
 }
